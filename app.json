@@ -1,0 +1,13 @@
+{
+  "expo": {
+    "name": "محفظة الحمداني",
+    "slug": "mahfaza-alhamdani",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "automatic",
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.alhamdani.wallet"
+    }
+  }
+}
