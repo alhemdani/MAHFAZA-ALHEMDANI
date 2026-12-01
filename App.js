@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import {
   StyleSheet,
   Text,
@@ -13,35 +13,13 @@ import {
   Switch,
   Share,
 } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 
 const APP_NAME = 'محفظة الحمداني';
-const STORAGE_KEY = 'mahfaza_alhamdani_state_v3';
-const CLOUD_PREFIX = 'mahfaza_alhamdani_cloud_v3_';
-const DAILY_LOG_PREFIX = 'mahfaza_alhamdani_daily_drive_';
-
-const memoryStore = {};
-
-function readPersisted(key) {
-  try {
-    if (typeof window !== 'undefined' && window.localStorage) {
-      return window.localStorage.getItem(key);
-    }
-  } catch (e) {
-    // ignore storage access errors
-  }
-  return memoryStore[key] || null;
-}
-
-function writePersisted(key, value) {
-  try {
-    if (typeof window !== 'undefined' && window.localStorage) {
-      window.localStorage.setItem(key, value);
-    }
-  } catch (e) {
-    // ignore storage write errors
-  }
-  memoryStore[key] = value;
-}
+const STATE_STORAGE_KEY = '@mahfaza_alhamdani:state_v4';
+const CLOUD_PREFIX = '@mahfaza_alhamdani:cloud_v4:';
+const DAILY_BACKUP_PREFIX = '@mahfaza_alhamdani:daily_drive:';
+const LATEST_BACKUP_KEY = '@mahfaza_alhamdani:latest_backup_json';
 
 const ACCENT_PALETTES = {
   emerald: { name: 'زمردي', primary: '#10B981', soft: 'rgba(16, 185, 129, 0.14)' },
@@ -52,9 +30,18 @@ const ACCENT_PALETTES = {
 };
 
 const FONT_FAMILIES = {
-  system: { label: 'افتراضي النظام', family: Platform.select({ ios: 'System', android: 'sans-serif', default: 'System' }) },
-  serif: { label: 'كلاسيكي أنيق', family: Platform.select({ ios: 'Georgia', android: 'serif', default: 'serif' }) },
-  mono: { label: 'رقمي واضح', family: Platform.select({ ios: 'Menlo', android: 'monospace', default: 'monospace' }) },
+  system: {
+    label: 'افتراضي النظام',
+    family: Platform.select({ ios: 'System', android: 'sans-serif', default: 'System' }),
+  },
+  serif: {
+    label: 'كلاسيكي أنيق',
+    family: Platform.select({ ios: 'Georgia', android: 'serif', default: 'serif' }),
+  },
+  mono: {
+    label: 'رقمي واضح',
+    family: Platform.select({ ios: 'Menlo', android: 'monospace', default: 'monospace' }),
+  },
 };
 
 const FONT_SCALES = {
@@ -88,73 +75,19 @@ function getNowTimeLabel() {
   return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 }
 
-const INITIAL_ENTRIES = [
-  {
-    id: 'e1',
-    type: 'income',
-    shift: 'morning',
-    title: 'دخل الشفت الصباحي',
-    price: 120,
-    qty: 1,
-    category: 'دخل يومي',
-    where: 'المحل / العمل',
-    note: 'مبيعات الفترة الصباحية',
-    date: getTodayISO(),
-    time: '11:15 AM',
-  },
-  {
-    id: 'e2',
-    type: 'income',
-    shift: 'evening',
-    title: 'دخل الشفت المسائي',
-    price: 185,
-    qty: 1,
-    category: 'دخل يومي',
-    where: 'المحل / العمل',
-    note: 'مبيعات الفترة المسائية',
-    date: getTodayISO(),
-    time: '08:40 PM',
-  },
-  {
-    id: 'e3',
-    type: 'expense',
-    shift: 'evening',
-    title: 'مواد غذائية وسلع منزلية',
-    price: 25,
-    qty: 2,
-    category: 'شراء سلع',
-    where: 'السوق المركزي',
-    note: 'شراء نواقص البيت',
-    date: getTodayISO(),
-    time: '06:20 PM',
-  },
-  {
-    id: 'e4',
-    type: 'kids',
-    shift: 'evening',
-    title: 'مستلزمات وطعام الأطفال',
-    price: 15,
-    qty: 2,
-    category: 'طعام وحليب',
-    where: 'متجر الأطفال',
-    note: 'احتياجات يومية للأطفال',
-    date: getTodayISO(),
-    time: '07:05 PM',
-  },
-];
-
 export default function App() {
+  const [hydrated, setHydrated] = useState(false);
+
   const [darkMode, setDarkMode] = useState(true);
   const [accentKey, setAccentKey] = useState('emerald');
   const [fontFamilyKey, setFontFamilyKey] = useState('system');
   const [fontScaleKey, setFontScaleKey] = useState('md');
 
-  // Google Drive Daily Auto Backup Settings & Status
   const [dailyDriveEnabled, setDailyDriveEnabled] = useState(true);
   const [driveWebhookUrl, setDriveWebhookUrl] = useState('');
   const [driveStatus, setDriveStatus] = useState({
-    state: 'idle', // idle | success | error | off
-    message: 'لم يتم تشغيل النسخ اليومي بعد',
+    state: 'idle',
+    message: 'بانتظار أول مزامنة يومية',
     lastRunAt: '',
     lastDay: '',
   });
@@ -164,11 +97,11 @@ export default function App() {
   const [googleNameInput, setGoogleNameInput] = useState('');
   const [cloudModalVisible, setCloudModalVisible] = useState(false);
 
-  // Import JSON Modal
   const [importModalVisible, setImportModalVisible] = useState(false);
   const [importJsonText, setImportJsonText] = useState('');
 
-  const [entries, setEntries] = useState(INITIAL_ENTRIES);
+  // بداية فارغة تماماً بدون أي بيانات تجريبية مسبقة
+  const [entries, setEntries] = useState([]);
   const [activeTab, setActiveTab] = useState('dashboard');
 
   const [modalVisible, setModalVisible] = useState(false);
@@ -184,29 +117,45 @@ export default function App() {
   const [formDate, setFormDate] = useState(getTodayISO());
   const [formTime, setFormTime] = useState(getNowTimeLabel());
 
+  const backupInFlightRef = useRef(false);
+
+  // تحميل البيانات المحفوظة من AsyncStorage عند بدء التشغيل
   useEffect(() => {
-    const raw = readPersisted(STORAGE_KEY);
-    if (raw) {
+    let mounted = true;
+    (async () => {
       try {
-        const parsed = JSON.parse(raw);
-        if (typeof parsed.darkMode === 'boolean') setDarkMode(parsed.darkMode);
-        if (parsed.accentKey && ACCENT_PALETTES[parsed.accentKey]) setAccentKey(parsed.accentKey);
-        if (parsed.fontFamilyKey && FONT_FAMILIES[parsed.fontFamilyKey]) setFontFamilyKey(parsed.fontFamilyKey);
-        if (parsed.fontScaleKey && FONT_SCALES[parsed.fontScaleKey]) setFontScaleKey(parsed.fontScaleKey);
-        if (typeof parsed.dailyDriveEnabled === 'boolean') setDailyDriveEnabled(parsed.dailyDriveEnabled);
-        if (typeof parsed.driveWebhookUrl === 'string') setDriveWebhookUrl(parsed.driveWebhookUrl);
-        if (parsed.driveStatus) setDriveStatus(parsed.driveStatus);
-        if (Array.isArray(parsed.entries)) setEntries(parsed.entries);
-        if (parsed.googleAccount) setGoogleAccount(parsed.googleAccount);
+        const raw = await AsyncStorage.getItem(STATE_STORAGE_KEY);
+        if (raw && mounted) {
+          const parsed = JSON.parse(raw);
+          if (typeof parsed.darkMode === 'boolean') setDarkMode(parsed.darkMode);
+          if (parsed.accentKey && ACCENT_PALETTES[parsed.accentKey]) setAccentKey(parsed.accentKey);
+          if (parsed.fontFamilyKey && FONT_FAMILIES[parsed.fontFamilyKey]) setFontFamilyKey(parsed.fontFamilyKey);
+          if (parsed.fontScaleKey && FONT_SCALES[parsed.fontScaleKey]) setFontScaleKey(parsed.fontScaleKey);
+          if (typeof parsed.dailyDriveEnabled === 'boolean') setDailyDriveEnabled(parsed.dailyDriveEnabled);
+          if (typeof parsed.driveWebhookUrl === 'string') setDriveWebhookUrl(parsed.driveWebhookUrl);
+          if (parsed.driveStatus && typeof parsed.driveStatus === 'object') setDriveStatus(parsed.driveStatus);
+          if (Array.isArray(parsed.entries)) setEntries(parsed.entries);
+          if (parsed.googleAccount) {
+            setGoogleAccount(parsed.googleAccount);
+            setGoogleEmailInput(parsed.googleAccount.email || '');
+            setGoogleNameInput(parsed.googleAccount.name || '');
+          }
+        }
       } catch (e) {
-        // ignore parse error
+        // تجاهل أخطاء القراءة الأولية
+      } finally {
+        if (mounted) setHydrated(true);
       }
-    }
+    })();
+    return () => {
+      mounted = false;
+    };
   }, []);
 
   const buildBackupPayload = useCallback(() => {
     return {
       appName: APP_NAME,
+      day: getTodayISO(),
       exportedAt: new Date().toISOString(),
       googleAccount,
       settings: {
@@ -215,49 +164,52 @@ export default function App() {
         fontFamilyKey,
         fontScaleKey,
         dailyDriveEnabled,
+        driveWebhookUrl,
       },
       entries,
     };
-  }, [darkMode, accentKey, fontFamilyKey, fontScaleKey, dailyDriveEnabled, entries, googleAccount]);
+  }, [darkMode, accentKey, fontFamilyKey, fontScaleKey, dailyDriveEnabled, driveWebhookUrl, entries, googleAccount]);
 
   const runDriveDailyBackup = useCallback(
     async ({ force = false, showAlert = false } = {}) => {
+      if (backupInFlightRef.current) return false;
+      backupInFlightRef.current = true;
+
       const today = getTodayISO();
       const nowStr = new Date().toLocaleString();
-
-      if (!dailyDriveEnabled && !force) {
-        const offStatus = {
-          state: 'off',
-          message: 'النسخ التلقائي اليومي في Drive متوقف حالياً',
-          lastRunAt: nowStr,
-          lastDay: today,
-        };
-        setDriveStatus(offStatus);
-        return false;
-      }
-
-      const logKey = DAILY_LOG_PREFIX + today;
-      if (!force && readPersisted(logKey) === 'done') {
-        setDriveStatus((prev) => ({
-          ...prev,
-          state: 'success',
-          message: `تم التحقق: نسخة اليوم (${today}) محفوظة وجاهزة لـ Drive`,
-          lastDay: today,
-        }));
-        return true;
-      }
-
-      const payload = buildBackupPayload();
-      const serialized = JSON.stringify(payload);
+      const logKey = `${DAILY_BACKUP_PREFIX}${today}`;
 
       try {
-        // 1. Save daily snapshot locally
-        writePersisted(logKey, 'done');
-        writePersisted(`${DAILY_LOG_PREFIX}latest_snapshot`, serialized);
+        if (!dailyDriveEnabled && !force) {
+          setDriveStatus({
+            state: 'off',
+            message: 'النسخ التلقائي اليومي متوقف حالياً',
+            lastRunAt: nowStr,
+            lastDay: today,
+          });
+          return false;
+        }
+
+        const alreadyDoneToday = (await AsyncStorage.getItem(logKey)) === 'done';
+        if (!force && alreadyDoneToday) {
+          setDriveStatus((prev) => ({
+            ...prev,
+            state: 'success',
+            message: `تم التحقق: نسخة اليوم (${today}) محفوظة وجاهزة`,
+            lastDay: today,
+          }));
+          return true;
+        }
+
+        const payload = buildBackupPayload();
+        const serialized = JSON.stringify(payload);
+
+        await AsyncStorage.setItem(logKey, 'done');
+        await AsyncStorage.setItem(LATEST_BACKUP_KEY, serialized);
 
         if (googleAccount?.email) {
-          const cloudKey = CLOUD_PREFIX + googleAccount.email.trim().toLowerCase();
-          writePersisted(
+          const cloudKey = `${CLOUD_PREFIX}${googleAccount.email.trim().toLowerCase()}`;
+          await AsyncStorage.setItem(
             cloudKey,
             JSON.stringify({
               ...payload,
@@ -266,7 +218,6 @@ export default function App() {
           );
         }
 
-        // 2. If user configured a Google Drive Apps Script / Webhook endpoint, verify real upload
         const cleanUrl = (driveWebhookUrl || '').trim();
         if (cleanUrl.startsWith('http://') || cleanUrl.startsWith('https://')) {
           const resp = await fetch(cleanUrl, {
@@ -279,51 +230,53 @@ export default function App() {
           }
           const okStatus = {
             state: 'success',
-            message: `نجح الرفع اليومي إلى Google Drive (${today})`,
+            message: `تم الرفع اليومي إلى Google Drive (${today})`,
             lastRunAt: nowStr,
             lastDay: today,
           };
           setDriveStatus(okStatus);
           if (showAlert) {
-            Alert.alert('تم التحقق من نجاح العملية', `تم حفظ النسخة اليومية ورفعها إلى Drive بنجاح في ${nowStr}.`);
+            Alert.alert('تم الحفظ والرفع', `تم حفظ النسخة اليومية ورفعها إلى Drive بنجاح (${nowStr}).`);
           }
           return true;
         }
 
-        // 3. Local daily snapshot verified
-        const verifiedStatus = {
+        const localReadyStatus = {
           state: 'success',
-          message: `تم التحقق: النسخة اليومية (${today}) جاهزة للتصدير إلى Google Drive`,
+          message: `تم حفظ نسخة اليوم (${today}) محلياً — أضف رابط Drive للرفع المباشر أو صدّر الملف`,
           lastRunAt: nowStr,
           lastDay: today,
         };
-        setDriveStatus(verifiedStatus);
+        setDriveStatus(localReadyStatus);
         if (showAlert) {
           Alert.alert(
-            'تم التحقق من نجاح النسخة اليومية',
-            'تم تجهيز وحفظ نسخة اليوم بنجاح محلياً. يمكنك الآن الضغط على "تصدير لـ Google Drive" لحفظ الملف في Drive مباشرة.'
+            'تم حفظ النسخة اليومية',
+            'تم حفظ نسخة اليوم بنجاح على جهازك. أضف رابط Google Apps Script للرفع التلقائي إلى Drive أو استخدم زر التصدير.'
           );
         }
         return true;
       } catch (err) {
         const errStatus = {
           state: 'error',
-          message: `فشل الرفع السحابي (${err?.message || 'تحقق من الاتصال'}), لكن النسخة المحلية محفوظة`,
+          message: `تعذر الرفع إلى Drive (${err?.message || 'تحقق من الرابط/الاتصال'}) — النسخة المحلية محفوظة`,
           lastRunAt: nowStr,
           lastDay: today,
         };
         setDriveStatus(errStatus);
         if (showAlert) {
-          Alert.alert('تنبيه أثناء الرفع', errStatus.message);
+          Alert.alert('تنبيه النسخ إلى Drive', errStatus.message);
         }
         return false;
+      } finally {
+        backupInFlightRef.current = false;
       }
     },
     [dailyDriveEnabled, buildBackupPayload, googleAccount, driveWebhookUrl]
   );
 
-  // Persist main state whenever it changes
+  // حفظ فوري وتلقائي لأي تغيير بعد اكتمال التحميل الأولي
   useEffect(() => {
+    if (!hydrated) return;
     const payload = {
       darkMode,
       accentKey,
@@ -335,8 +288,9 @@ export default function App() {
       entries,
       googleAccount,
     };
-    writePersisted(STORAGE_KEY, JSON.stringify(payload));
+    AsyncStorage.setItem(STATE_STORAGE_KEY, JSON.stringify(payload)).catch(() => {});
   }, [
+    hydrated,
     darkMode,
     accentKey,
     fontFamilyKey,
@@ -348,18 +302,19 @@ export default function App() {
     googleAccount,
   ]);
 
-  // Trigger daily backup automatically when enabled and not yet done today
+  // تشغيل النسخ اليومي التلقائي مرة واحدة يومياً عند التفعيل
   useEffect(() => {
+    if (!hydrated) return;
     if (dailyDriveEnabled) {
       runDriveDailyBackup({ force: false, showAlert: false });
     } else {
       setDriveStatus((prev) => ({
         ...prev,
         state: 'off',
-        message: 'النسخ التلقائي اليومي في Drive متوقف حالياً',
+        message: 'النسخ التلقائي اليومي متوقف حالياً',
       }));
     }
-  }, [dailyDriveEnabled, entries.length, runDriveDailyBackup]);
+  }, [hydrated, dailyDriveEnabled, runDriveDailyBackup]);
 
   async function handleExportToDrive() {
     const backupObj = buildBackupPayload();
@@ -374,12 +329,12 @@ export default function App() {
       const nowStr = new Date().toLocaleString();
       setDriveStatus({
         state: 'success',
-        message: `تم تصدير نسخة اليوم (${getTodayISO()}) بنجاح — اختر Google Drive للحفظ`,
+        message: `تم تصدير نسخة اليوم (${getTodayISO()}) — اختر Google Drive للحفظ`,
         lastRunAt: nowStr,
         lastDay: getTodayISO(),
       });
     } catch (e) {
-      Alert.alert('تعذر التصدير', 'حاول مرة أخرى أو انسخ البيانات يدوياً.');
+      Alert.alert('تعذر التصدير', 'حاول مرة أخرى.');
     }
   }
 
@@ -411,10 +366,13 @@ export default function App() {
         if (typeof parsed.settings.dailyDriveEnabled === 'boolean') {
           setDailyDriveEnabled(parsed.settings.dailyDriveEnabled);
         }
+        if (typeof parsed.settings.driveWebhookUrl === 'string') {
+          setDriveWebhookUrl(parsed.settings.driveWebhookUrl);
+        }
       }
       setImportModalVisible(false);
       setImportJsonText('');
-      Alert.alert('تمت الاستعادة بنجاح', `تم استرجاع ${list.length} حركة مالية في ${APP_NAME}.`);
+      Alert.alert('تمت الاستعادة بنجاح', `تم استرجاع ${list.length} حركة مالية وحفظها.`);
     } catch (e) {
       Alert.alert('خطأ في القراءة', 'تأكد من لصق نص JSON صحيح بالكامل.');
     }
@@ -644,14 +602,14 @@ export default function App() {
     ]);
   }
 
-  function handleConnectOrRestoreGoogle() {
+  async function handleConnectOrRestoreGoogle() {
     const email = googleEmailInput.trim().toLowerCase();
     if (!email || !email.includes('@')) {
       Alert.alert('حساب Google', 'يرجى إدخال بريد Google صحيح للمزامنة.');
       return;
     }
-    const cloudKey = CLOUD_PREFIX + email;
-    const savedCloudRaw = readPersisted(cloudKey);
+    const cloudKey = `${CLOUD_PREFIX}${email}`;
+    const savedCloudRaw = await AsyncStorage.getItem(cloudKey);
     const nowStr = new Date().toLocaleString();
 
     if (savedCloudRaw) {
@@ -685,6 +643,9 @@ export default function App() {
                     if (typeof cloudData.settings.dailyDriveEnabled === 'boolean') {
                       setDailyDriveEnabled(cloudData.settings.dailyDriveEnabled);
                     }
+                    if (typeof cloudData.settings.driveWebhookUrl === 'string') {
+                      setDriveWebhookUrl(cloudData.settings.driveWebhookUrl);
+                    }
                   }
                   setGoogleAccount({
                     email,
@@ -700,7 +661,7 @@ export default function App() {
           return;
         }
       } catch (e) {
-        // ignore cloud parse error
+        // تجاهل خطأ التحليل
       }
     }
 
@@ -867,7 +828,9 @@ export default function App() {
                 آخر الحركات (ماذا • أين • متى)
               </Text>
               {entries.length === 0 ? (
-                <Text style={[styles.emptyText, { color: theme.subtext, fontSize: fs(13) }, ff]}>لا توجد مدخلات بعد.</Text>
+                <Text style={[styles.emptyText, { color: theme.subtext, fontSize: fs(13) }, ff]}>
+                  لا توجد مدخلات بعد. ابدأ بإضافة أول دخل أو مصروف وسيتحفظ تلقائياً.
+                </Text>
               ) : (
                 entries.slice(0, 8).map((item) => (
                   <EntryRow key={item.id} item={item} theme={theme} fs={fs} ff={ff} onEdit={openEditModal} onDelete={handleDeleteEntry} />
@@ -984,7 +947,6 @@ export default function App() {
 
         {activeTab === 'settings' && (
           <>
-            {/* Google Drive Daily Backup Control & Verification */}
             <View style={[styles.sectionCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
               <Text style={[styles.sectionTitle, { color: theme.text, fontSize: fs(15) }, ff]}>
                 النسخ الاحتياطي اليومي التلقائي في Google Drive
@@ -996,7 +958,7 @@ export default function App() {
                     تفعيل الخزن اليومي التلقائي في Drive
                   </Text>
                   <Text style={[styles.cardMeta, { color: theme.subtext, fontSize: fs(11) }, ff]}>
-                    يمكنك تشغيله أو إيقافه في أي وقت حسب الحاجة.
+                    يتم الحفظ تلقائياً عند كل تعديل ورفع النسخة اليومية مرة يومياً.
                   </Text>
                 </View>
                 <Switch
@@ -1016,7 +978,7 @@ export default function App() {
               </View>
 
               <Text style={[styles.subGroupTitle, { color: theme.subtext, fontSize: fs(12) }, ff]}>
-                رابط Google Apps Script / Webhook (اختياري للرفع المباشر لـ Drive)
+                رابط Google Apps Script / Webhook (يُحفظ تلقائياً للرفع المباشر لـ Drive)
               </Text>
               <TextInput
                 value={driveWebhookUrl}
@@ -1032,7 +994,7 @@ export default function App() {
                   onPress={() => runDriveDailyBackup({ force: true, showAlert: true })}
                   style={[styles.primaryPill, { backgroundColor: theme.accent, flex: 1, alignItems: 'center' }]}
                 >
-                  <Text style={[styles.primaryPillText, { fontSize: fs(12) }, ff]}>فحص وتشغيل الآن</Text>
+                  <Text style={[styles.primaryPillText, { fontSize: fs(12) }, ff]}>مزامنة الآن</Text>
                 </TouchableOpacity>
                 <TouchableOpacity
                   onPress={handleExportToDrive}
@@ -1052,7 +1014,6 @@ export default function App() {
               </TouchableOpacity>
             </View>
 
-            {/* Theme & Typography */}
             <View style={[styles.sectionCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
               <Text style={[styles.sectionTitle, { color: theme.text, fontSize: fs(15) }, ff]}>
                 المظهر والثيم والخطوط (يشمل جميع القوائم)
@@ -1169,7 +1130,6 @@ export default function App() {
         })}
       </View>
 
-      {/* Add / Edit Modal */}
       <Modal visible={modalVisible} animationType="slide" transparent onRequestClose={() => setModalVisible(false)}>
         <View style={styles.modalBackdrop}>
           <View style={[styles.modalCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
@@ -1336,7 +1296,6 @@ export default function App() {
         </View>
       </Modal>
 
-      {/* Google Account Modal */}
       <Modal visible={cloudModalVisible} animationType="fade" transparent onRequestClose={() => setCloudModalVisible(false)}>
         <View style={styles.modalBackdrop}>
           <View style={[styles.modalCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
@@ -1385,7 +1344,6 @@ export default function App() {
         </View>
       </Modal>
 
-      {/* Import JSON Modal */}
       <Modal visible={importModalVisible} animationType="fade" transparent onRequestClose={() => setImportModalVisible(false)}>
         <View style={styles.modalBackdrop}>
           <View style={[styles.modalCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
